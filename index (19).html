@@ -1,0 +1,501 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>SIGA — Sistem Pengadaan Obat &amp; BMHP</title>
+<style>
+  :root{
+    --navy:#0b3b5c; --navy-dark:#082b44; --teal:#0f8a7d; --teal-light:#e3f5f2;
+    --amber:#c9782b; --red:#b6412e; --bg:#f5f6f4; --card:#ffffff;
+    --border:#dfe3e0; --text:#1f2a2e; --text-mute:#5c6b6a; --radius:10px;
+  }
+  *{box-sizing:border-box;}
+  body{margin:0;font-family:'Segoe UI',Roboto,Arial,sans-serif;background:var(--bg);color:var(--text);}
+  header{background:var(--navy);color:#fff;padding:18px 28px;display:flex;align-items:center;justify-content:space-between;}
+  header h1{font-size:18px;font-weight:600;margin:0;}
+  header .sub{font-size:12px;color:#bcd3df;margin-top:2px;}
+  nav{display:flex;gap:4px;background:var(--navy-dark);padding:0 20px;overflow-x:auto;}
+  nav button{background:none;border:none;color:#cfe0e6;padding:12px 16px;font-size:13px;cursor:pointer;border-bottom:3px solid transparent;white-space:nowrap;}
+  nav button.active{color:#fff;border-bottom:3px solid var(--teal);font-weight:600;}
+  main{padding:24px;max-width:1200px;margin:0 auto;}
+  .card{background:var(--card);border:1px solid var(--border);border-radius:var(--radius);padding:18px;margin-bottom:18px;}
+  .card h2{font-size:15px;margin:0 0 14px;color:var(--navy);}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:14px;}
+  .stat{background:var(--teal-light);border-radius:var(--radius);padding:14px;}
+  .stat .label{font-size:12px;color:var(--text-mute);}
+  .stat .value{font-size:22px;font-weight:600;color:var(--navy);margin-top:4px;}
+  .stat.warn{background:#fbeee0;} .stat.warn .value{color:var(--amber);}
+  .stat.danger{background:#f9e4e0;} .stat.danger .value{color:var(--red);}
+  table{width:100%;border-collapse:collapse;font-size:13px;}
+  th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--border);}
+  th{color:var(--text-mute);font-weight:600;font-size:12px;text-transform:uppercase;letter-spacing:.03em;}
+  tr:hover td{background:#fafbfa;}
+  .badge{display:inline-block;padding:2px 9px;border-radius:20px;font-size:11px;font-weight:600;}
+  .badge.draft{background:#eee;color:#555;}
+  .badge.ok{background:var(--teal-light);color:var(--teal);}
+  .badge.warn{background:#fbeee0;color:var(--amber);}
+  .badge.danger{background:#f9e4e0;color:var(--red);}
+  form{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;align-items:end;}
+  label{display:block;font-size:12px;color:var(--text-mute);margin-bottom:4px;}
+  input,select{width:100%;padding:8px 10px;border:1px solid var(--border);border-radius:6px;font-size:13px;}
+  button.btn{background:var(--teal);color:#fff;border:none;padding:9px 16px;border-radius:6px;font-size:13px;cursor:pointer;font-weight:600;}
+  button.btn:hover{background:#0c7267;}
+  button.btn.secondary{background:var(--navy);}
+  button.btn.small{padding:5px 10px;font-size:12px;}
+  .empty{color:var(--text-mute);font-size:13px;padding:20px 0;text-align:center;}
+  .msg{padding:10px 14px;border-radius:8px;font-size:13px;margin-bottom:14px;}
+  .msg.ok{background:var(--teal-light);color:var(--teal);}
+  .msg.error{background:#f9e4e0;color:var(--red);}
+  .flow-note{font-size:12px;color:var(--text-mute);margin-top:-6px;margin-bottom:14px;}
+</style>
+</head>
+<body>
+
+<header>
+  <div>
+    <h1>SIGA — Sistem Pengadaan Obat &amp; BMHP</h1>
+    <div class="sub">RKO → Perencanaan → Pembelian → Penerimaan → Gudang Utama</div>
+  </div>
+</header>
+
+<nav id="nav"></nav>
+<main id="main"></main>
+
+<script>
+/* =====================================================================
+   KONFIGURASI — ganti API_URL dengan URL Web App Apps Script Anda
+===================================================================== */
+const CONFIG = {
+  API_URL: 'GANTI_DENGAN_URL_WEB_APP_APPS_SCRIPT'
+};
+
+const BULAN_NAMES = ['','Januari','Februari','Maret','April','Mei','Juni','Juli','Agustus','September','Oktober','November','Desember'];
+
+let STATE = { master: [], rko: [], perencanaan: [], pembelian: [], penerimaan: [], logSelisih: [], anggaran: [] };
+let ACTIVE_TAB = 'dashboard';
+
+/* ---------------------- API helpers ---------------------- */
+async function apiGet(action, params) {
+  const qs = new URLSearchParams({ action, ...(params || {}) });
+  const res = await fetch(`${CONFIG.API_URL}?${qs.toString()}`);
+  const json = await res.json();
+  if (!json.ok) throw new Error(json.error);
+  return json.data;
+}
+async function apiPost(action, payload) {
+  // body dikirim sebagai text/plain agar tidak memicu CORS preflight di Apps Script
+  const res = await fetch(CONFIG.API_URL, {
+    method: 'POST',
+    body: JSON.stringify({ action, payload })
+  });
+  const json = await res.json();
+  if (!json.ok) throw new Error(json.error);
+  return json.data;
+}
+
+function fmtRupiah(n) {
+  return 'Rp' + (Number(n) || 0).toLocaleString('id-ID');
+}
+
+let flashMsg = null;
+function flash(type, text) { flashMsg = { type, text }; }
+
+/* ---------------------- Navigasi ---------------------- */
+const TABS = [
+  { id: 'dashboard', label: 'Dashboard' },
+  { id: 'master', label: 'Master Barang' },
+  { id: 'rko', label: 'RKO' },
+  { id: 'perencanaan', label: 'Perencanaan' },
+  { id: 'pembelian', label: 'Pembelian' },
+  { id: 'penerimaan', label: 'Penerimaan' },
+  { id: 'selisih', label: 'Log Selisih' },
+  { id: 'anggaran', label: 'Anggaran' }
+];
+
+function renderNav() {
+  const nav = document.getElementById('nav');
+  nav.innerHTML = TABS.map(t =>
+    `<button class="${t.id === ACTIVE_TAB ? 'active' : ''}" onclick="switchTab('${t.id}')">${t.label}</button>`
+  ).join('');
+}
+
+async function switchTab(id) {
+  ACTIVE_TAB = id;
+  renderNav();
+  await loadAll();
+  render();
+}
+
+async function loadAll() {
+  const [master, rko, perencanaan, pembelian, penerimaan, logSelisih, anggaran] = await Promise.all([
+    apiGet('getMaster'), apiGet('getRKO'), apiGet('getPerencanaan'),
+    apiGet('getPembelian'), apiGet('getPenerimaan'), apiGet('getLogSelisih'), apiGet('getAnggaran')
+  ]);
+  STATE = { master, rko, perencanaan, pembelian, penerimaan, logSelisih, anggaran };
+}
+
+/* ---------------------- Render utama ---------------------- */
+function render() {
+  const main = document.getElementById('main');
+  let msgHtml = '';
+  if (flashMsg) {
+    msgHtml = `<div class="msg ${flashMsg.type}">${flashMsg.text}</div>`;
+    flashMsg = null;
+  }
+  const renderers = {
+    dashboard: renderDashboard, master: renderMaster, rko: renderRKO,
+    perencanaan: renderPerencanaan, pembelian: renderPembelian,
+    penerimaan: renderPenerimaan, selisih: renderSelisih, anggaran: renderAnggaran
+  };
+  main.innerHTML = msgHtml + renderers[ACTIVE_TAB]();
+}
+
+/* ---------------------- DASHBOARD ---------------------- */
+function renderDashboard() {
+  const nilaiStok = STATE.master.reduce((s, m) => s + (Number(m.stok_saat_ini)||0) * (Number(m.harga_standar)||0), 0);
+  const totalBudget = STATE.anggaran.reduce((s, a) => s + (Number(a.budget_nilai)||0), 0);
+  const totalRealisasi = STATE.pembelian.reduce((s, p) => s + (Number(p.total_harga)||0), 0);
+  const belumTindakLanjut = STATE.logSelisih.filter(l => l.status_tindaklanjut === 'Belum').length;
+  const persen = totalBudget > 0 ? ((totalRealisasi/totalBudget)*100).toFixed(1) : '0';
+
+  return `
+    <div class="grid">
+      <div class="stat"><div class="label">Nilai stok gudang saat ini</div><div class="value">${fmtRupiah(nilaiStok)}</div></div>
+      <div class="stat"><div class="label">Total anggaran</div><div class="value">${fmtRupiah(totalBudget)}</div></div>
+      <div class="stat"><div class="label">Realisasi belanja (${persen}%)</div><div class="value">${fmtRupiah(totalRealisasi)}</div></div>
+      <div class="stat ${totalBudget-totalRealisasi < 0 ? 'danger' : ''}"><div class="label">Sisa anggaran</div><div class="value">${fmtRupiah(totalBudget-totalRealisasi)}</div></div>
+      <div class="stat ${belumTindakLanjut > 0 ? 'warn' : ''}"><div class="label">Selisih belum ditindaklanjuti</div><div class="value">${belumTindakLanjut}</div></div>
+      <div class="stat"><div class="label">Jumlah PO diterbitkan</div><div class="value">${STATE.pembelian.length}</div></div>
+    </div>
+    <div class="card" style="margin-top:18px">
+      <h2>Aktivitas penerimaan terakhir</h2>
+      ${tableOrEmpty(STATE.penerimaan.slice(-8).reverse(), ['no_penerimaan','kode_barang','qty_po','qty_diterima','selisih','status'],
+        ['No. Penerimaan','Kode Barang','Qty PO','Qty Diterima','Selisih','Status'])}
+    </div>`;
+}
+
+/* ---------------------- Util tabel ---------------------- */
+function tableOrEmpty(rows, keys, labels, extraColRenderer) {
+  if (!rows || rows.length === 0) return `<div class="empty">Belum ada data.</div>`;
+  return `<table><thead><tr>${labels.map(l=>`<th>${l}</th>`).join('')}${extraColRenderer?'<th></th>':''}</tr></thead>
+    <tbody>${rows.map(r => `<tr>${keys.map(k=>`<td>${renderCell(k,r[k])}</td>`).join('')}${extraColRenderer?`<td>${extraColRenderer(r)}</td>`:''}</tr>`).join('')}</tbody></table>`;
+}
+function renderCell(key, val) {
+  if (key === 'status') return statusBadge(val);
+  if (key === 'selisih') {
+    const n = Number(val);
+    if (n === 0) return '0';
+    return `<span style="color:${n<0?'var(--red)':'var(--amber)'}">${n>0?'+':''}${n}</span>`;
+  }
+  if (key.includes('harga') || key.includes('total') || key.includes('budget')) return fmtRupiah(val);
+  if (val instanceof Object && val.toString) return val.toString().slice(0,10);
+  return val;
+}
+function statusBadge(status) {
+  const map = {
+    'Draft':'draft','Disetujui':'ok','PO Terbit':'ok','Sebagian':'warn','Selesai':'ok',
+    'Diterima Sesuai':'ok','Diterima Kurang':'danger','Diterima Lebih':'warn','Belum':'warn','Sudah':'ok'
+  };
+  return `<span class="badge ${map[status]||'draft'}">${status}</span>`;
+}
+
+/* ---------------------- MASTER BARANG ---------------------- */
+function renderMaster() {
+  return `
+    <div class="card">
+      <h2>Tambah barang (Obat / BMHP)</h2>
+      <form onsubmit="return submitMaster(event)">
+        <div><label>Kode barang</label><input name="kode_barang" required></div>
+        <div><label>Nama barang</label><input name="nama_barang" required></div>
+        <div><label>Kategori</label><select name="kategori"><option>Obat</option><option>BMHP</option></select></div>
+        <div><label>Satuan</label><input name="satuan" placeholder="box / botol / pcs" required></div>
+        <div><label>Harga standar</label><input name="harga_standar" type="number" min="0" required></div>
+        <div><label>Stok awal</label><input name="stok_saat_ini" type="number" min="0" value="0"></div>
+        <div><button class="btn" type="submit">Simpan</button></div>
+      </form>
+    </div>
+    <div class="card">
+      <h2>Daftar barang (${STATE.master.length})</h2>
+      ${tableOrEmpty(STATE.master, ['kode_barang','nama_barang','kategori','satuan','harga_standar','stok_saat_ini'],
+        ['Kode','Nama','Kategori','Satuan','Harga Standar','Stok Saat Ini'])}
+    </div>`;
+}
+async function submitMaster(e) {
+  e.preventDefault();
+  const f = new FormData(e.target);
+  try {
+    await apiPost('addMaster', Object.fromEntries(f));
+    flash('ok', 'Barang berhasil ditambahkan.');
+    await loadAll(); render();
+  } catch (err) { flash('error', err.message); render(); }
+  return false;
+}
+
+/* ---------------------- RKO ---------------------- */
+function renderRKO() {
+  return `
+    <div class="card">
+      <h2>Input RKO tahunan</h2>
+      <div class="flow-note">RKO adalah acuan kebutuhan tahunan per barang. Perencanaan bulanan akan diturunkan dari sini.</div>
+      <form onsubmit="return submitRKO(event)">
+        <div><label>Tahun</label><input name="tahun" type="number" value="${new Date().getFullYear()}" required></div>
+        <div><label>Kode barang</label>${masterSelect()}</div>
+        <div><label>Qty RKO tahunan</label><input name="qty_rko_tahunan" type="number" min="0" required></div>
+        <div><label>Keterangan</label><input name="keterangan"></div>
+        <div><button class="btn" type="submit">Simpan</button></div>
+      </form>
+    </div>
+    <div class="card">
+      <h2>Daftar RKO</h2>
+      ${tableOrEmpty(STATE.rko, ['tahun','kode_barang','qty_rko_tahunan','keterangan'], ['Tahun','Kode Barang','Qty Tahunan','Keterangan'])}
+    </div>`;
+}
+function masterSelect(name='kode_barang') {
+  return `<select name="${name}" required><option value="">Pilih barang</option>${STATE.master.map(m=>`<option value="${m.kode_barang}">${m.kode_barang} — ${m.nama_barang}</option>`).join('')}</select>`;
+}
+async function submitRKO(e) {
+  e.preventDefault();
+  const f = Object.fromEntries(new FormData(e.target));
+  try {
+    await apiPost('addRKO', f);
+    flash('ok', 'RKO berhasil disimpan.');
+    await loadAll(); render();
+  } catch (err) { flash('error', err.message); render(); }
+  return false;
+}
+
+/* ---------------------- PERENCANAAN ---------------------- */
+function renderPerencanaan() {
+  return `
+    <div class="card">
+      <h2>Susun perencanaan bulanan</h2>
+      <div class="flow-note">Ajukan qty rencana bulan berjalan, mengacu ke RKO tahunan barang terkait.</div>
+      <form onsubmit="return submitPerencanaan(event)">
+        <div><label>Tahun</label><input name="tahun" type="number" value="${new Date().getFullYear()}" required></div>
+        <div><label>Bulan</label><select name="bulan">${BULAN_NAMES.slice(1).map((b,i)=>`<option value="${i+1}">${b}</option>`).join('')}</select></div>
+        <div><label>Kode barang</label>${masterSelect()}</div>
+        <div><label>Qty rencana</label><input name="qty_rencana" type="number" min="0" required></div>
+        <div><label>Catatan</label><input name="catatan"></div>
+        <div><button class="btn" type="submit">Ajukan</button></div>
+      </form>
+    </div>
+    <div class="card">
+      <h2>Daftar perencanaan</h2>
+      ${tableOrEmpty(STATE.perencanaan, ['tahun','bulan','kode_barang','qty_rencana','status','catatan'],
+        ['Tahun','Bulan','Kode Barang','Qty Rencana','Status','Catatan'],
+        r => r.status === 'Draft' ? `<button class="btn small" onclick="approvePerencanaan(${r.id})">Setujui</button>` : '')}
+    </div>`;
+}
+async function submitPerencanaan(e) {
+  e.preventDefault();
+  const f = Object.fromEntries(new FormData(e.target));
+  try {
+    await apiPost('addPerencanaan', f);
+    flash('ok', 'Perencanaan berhasil diajukan.');
+    await loadAll(); render();
+  } catch (err) { flash('error', err.message); render(); }
+  return false;
+}
+async function approvePerencanaan(id) {
+  try {
+    await apiPost('setStatusPerencanaan', { id, status: 'Disetujui' });
+    flash('ok', 'Perencanaan disetujui.');
+    await loadAll(); render();
+  } catch (err) { flash('error', err.message); render(); }
+}
+
+/* ---------------------- PEMBELIAN ---------------------- */
+function renderPembelian() {
+  const perencanaanDisetujui = STATE.perencanaan.filter(p => p.status === 'Disetujui');
+  return `
+    <div class="card">
+      <h2>Buat Purchase Order (PO)</h2>
+      <form onsubmit="return submitPembelian(event)">
+        <div><label>No. PO</label><input name="no_po" required></div>
+        <div><label>Ref. Perencanaan</label>
+          <select name="ref_perencanaan_id">
+            <option value="">(opsional)</option>
+            ${perencanaanDisetujui.map(p=>`<option value="${p.id}">#${p.id} — ${p.kode_barang} (${p.qty_rencana})</option>`).join('')}
+          </select>
+        </div>
+        <div><label>Kode barang</label>${masterSelect()}</div>
+        <div><label>Supplier</label><input name="supplier" required></div>
+        <div><label>Qty PO</label><input name="qty_po" type="number" min="1" required></div>
+        <div><label>Harga satuan</label><input name="harga_satuan" type="number" min="0" required></div>
+        <div><label>Tanggal dibutuhkan</label><input name="tanggal_dibutuhkan" type="date"></div>
+        <div><button class="btn" type="submit">Terbitkan PO</button></div>
+      </form>
+    </div>
+    <div class="card">
+      <h2>Daftar pembelian</h2>
+      ${tableOrEmpty(STATE.pembelian, ['no_po','kode_barang','supplier','qty_po','harga_satuan','total_harga','status'],
+        ['No. PO','Kode Barang','Supplier','Qty PO','Harga Satuan','Total','Status'])}
+    </div>`;
+}
+async function submitPembelian(e) {
+  e.preventDefault();
+  const f = Object.fromEntries(new FormData(e.target));
+  try {
+    await apiPost('addPembelian', f);
+    flash('ok', 'PO berhasil diterbitkan.');
+    await loadAll(); render();
+  } catch (err) { flash('error', err.message); render(); }
+  return false;
+}
+
+/* ---------------------- PENERIMAAN ---------------------- */
+function renderPenerimaan() {
+  const poAktif = STATE.pembelian.filter(p => p.status !== 'Selesai');
+  return `
+    <div class="card">
+      <h2>Catat penerimaan barang</h2>
+      <div class="flow-note">Qty diterima otomatis dibandingkan dengan qty PO. Jika berbeda, sistem akan mencatatnya di Log Selisih untuk tindak lanjut.</div>
+      <form onsubmit="return submitPenerimaan(event)">
+        <div><label>No. penerimaan</label><input name="no_penerimaan" required></div>
+        <div><label>Ref. PO</label>
+          <select name="ref_po_id" onchange="fillFromPO(this)" required>
+            <option value="">Pilih PO</option>
+            ${poAktif.map(p=>`<option value="${p.id}" data-kode="${p.kode_barang}" data-qty="${p.qty_po}">${p.no_po} — ${p.kode_barang} (qty ${p.qty_po})</option>`).join('')}
+          </select>
+        </div>
+        <div><label>Kode barang</label><input name="kode_barang" id="pen_kode" readonly></div>
+        <div><label>Qty PO</label><input name="qty_po" id="pen_qtypo" type="number" readonly></div>
+        <div><label>Qty diterima aktual</label><input name="qty_diterima" type="number" min="0" required></div>
+        <div><label>Catatan</label><input name="catatan"></div>
+        <div><button class="btn" type="submit">Catat Penerimaan</button></div>
+      </form>
+    </div>
+    <div class="card">
+      <h2>Daftar penerimaan</h2>
+      ${tableOrEmpty(STATE.penerimaan, ['no_penerimaan','kode_barang','qty_po','qty_diterima','selisih','status'],
+        ['No. Penerimaan','Kode Barang','Qty PO','Qty Diterima','Selisih','Status'])}
+    </div>`;
+}
+function fillFromPO(sel) {
+  const opt = sel.selectedOptions[0];
+  document.getElementById('pen_kode').value = opt.dataset.kode || '';
+  document.getElementById('pen_qtypo').value = opt.dataset.qty || '';
+}
+async function submitPenerimaan(e) {
+  e.preventDefault();
+  const f = Object.fromEntries(new FormData(e.target));
+  try {
+    const res = await apiPost('addPenerimaan', f);
+    if (res.selisih !== 0) {
+      flash('error', `Penerimaan tercatat, namun ada selisih ${res.selisih} — cek tab Log Selisih untuk tindak lanjut.`);
+    } else {
+      flash('ok', 'Penerimaan tercatat sesuai rencana. Stok gudang diperbarui.');
+    }
+    await loadAll(); render();
+  } catch (err) { flash('error', err.message); render(); }
+  return false;
+}
+
+/* ---------------------- LOG SELISIH ---------------------- */
+function renderSelisih() {
+  return `
+    <div class="card">
+      <h2>Log selisih penerimaan</h2>
+      <div class="flow-note">Selisih kurang/lebih dari perencanaan awal. Tindak lanjuti agar realisasi kembali sesuai RKO.</div>
+      ${tableOrEmpty(STATE.logSelisih, ['tanggal','kode_barang','selisih_qty','jenis','status_tindaklanjut','ref_tindaklanjut_id'],
+        ['Tanggal','Kode Barang','Selisih','Jenis','Status','Ref Tindak Lanjut'],
+        r => r.status_tindaklanjut === 'Belum' ? `<button class="btn small secondary" onclick="openTindakLanjut(${r.id}, '${r.kode_barang}', ${r.selisih_qty})">Tindak lanjuti</button>` : '')}
+    </div>
+    <div id="tindaklanjut-panel"></div>`;
+}
+function openTindakLanjut(logId, kodeBarang, selisih) {
+  document.getElementById('tindaklanjut-panel').innerHTML = `
+    <div class="card">
+      <h2>Tindak lanjuti selisih #${logId} — ${kodeBarang} (${selisih > 0 ? '+' : ''}${selisih})</h2>
+      <form onsubmit="return submitTindakLanjut(event, ${logId}, '${kodeBarang}', ${selisih})">
+        <div><label>Tindak lanjuti ke</label>
+          <select name="tujuan" onchange="toggleTujuanFields(this)">
+            <option value="Perencanaan">Perencanaan bulan berikutnya</option>
+            <option value="Pembelian">Pembelian lanjutan langsung</option>
+          </select>
+        </div>
+        <div id="tj-perencanaan-fields">
+          <label>Tahun</label><input name="tahun" type="number" value="${new Date().getFullYear()}">
+        </div>
+        <div id="tj-perencanaan-fields2">
+          <label>Bulan</label><select name="bulan">${BULAN_NAMES.slice(1).map((b,i)=>`<option value="${i+1}">${b}</option>`).join('')}</select>
+        </div>
+        <div id="tj-pembelian-fields" style="display:none">
+          <label>No. PO</label><input name="no_po">
+        </div>
+        <div id="tj-pembelian-fields2" style="display:none">
+          <label>Supplier</label><input name="supplier">
+        </div>
+        <div id="tj-pembelian-fields3" style="display:none">
+          <label>Harga satuan</label><input name="harga_satuan" type="number" min="0">
+        </div>
+        <div><button class="btn" type="submit">Proses</button></div>
+      </form>
+    </div>`;
+}
+function toggleTujuanFields(sel) {
+  const isPembelian = sel.value === 'Pembelian';
+  ['tj-pembelian-fields','tj-pembelian-fields2','tj-pembelian-fields3'].forEach(id => document.getElementById(id).style.display = isPembelian ? 'block' : 'none');
+  ['tj-perencanaan-fields','tj-perencanaan-fields2'].forEach(id => document.getElementById(id).style.display = isPembelian ? 'none' : 'block');
+}
+async function submitTindakLanjut(e, logId, kodeBarang, selisih) {
+  e.preventDefault();
+  const f = Object.fromEntries(new FormData(e.target));
+  f.log_id = logId; f.kode_barang = kodeBarang; f.qty = selisih;
+  try {
+    await apiPost('tindakLanjutSelisih', f);
+    flash('ok', 'Tindak lanjut berhasil diproses.');
+    await loadAll(); render();
+  } catch (err) { flash('error', err.message); render(); }
+  return false;
+}
+
+/* ---------------------- ANGGARAN ---------------------- */
+function renderAnggaran() {
+  const byKode = {};
+  STATE.pembelian.forEach(p => { byKode[p.kode_barang] = (byKode[p.kode_barang]||0) + (Number(p.total_harga)||0); });
+  const rows = STATE.anggaran.map(a => ({
+    ...a, realisasi: byKode[a.kode_barang] || 0,
+    sisa: (Number(a.budget_nilai)||0) - (byKode[a.kode_barang] || 0)
+  }));
+  return `
+    <div class="card">
+      <h2>Tetapkan anggaran per barang</h2>
+      <form onsubmit="return submitAnggaran(event)">
+        <div><label>Tahun</label><input name="tahun" type="number" value="${new Date().getFullYear()}" required></div>
+        <div><label>Kode barang</label>${masterSelect()}</div>
+        <div><label>Budget (Rp)</label><input name="budget_nilai" type="number" min="0" required></div>
+        <div><button class="btn" type="submit">Simpan</button></div>
+      </form>
+    </div>
+    <div class="card">
+      <h2>Budget vs realisasi</h2>
+      ${tableOrEmpty(rows, ['tahun','kode_barang','budget_nilai','realisasi','sisa'], ['Tahun','Kode Barang','Budget','Realisasi','Sisa'])}
+    </div>`;
+}
+async function submitAnggaran(e) {
+  e.preventDefault();
+  const f = Object.fromEntries(new FormData(e.target));
+  try {
+    await apiPost('setAnggaran', f);
+    flash('ok', 'Anggaran tersimpan.');
+    await loadAll(); render();
+  } catch (err) { flash('error', err.message); render(); }
+  return false;
+}
+
+/* ---------------------- INIT ---------------------- */
+(async function init() {
+  renderNav();
+  document.getElementById('main').innerHTML = `<div class="empty">Memuat data...</div>`;
+  try {
+    await loadAll();
+    render();
+  } catch (err) {
+    document.getElementById('main').innerHTML = `<div class="msg error">Gagal memuat data: ${err.message}. Pastikan CONFIG.API_URL sudah diisi dengan URL Web App Apps Script yang benar.</div>`;
+  }
+})();
+</script>
+</body>
+</html>
